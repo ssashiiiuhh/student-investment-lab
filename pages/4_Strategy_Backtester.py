@@ -125,7 +125,7 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric("Annualised return", f"{result['annualised_return']:+.1%}")
 m2.metric("Cumulative return", f"{result['cumulative_return']:+.1%}")
 m3.metric("Volatility (ann.)", f"{result['volatility']:.1%}")
-m4.metric("Sharpe ratio", f"{result['sharpe']:.2f}")
+m4.metric("Sharpe ratio", f"{result['sharpe']:.2f}" if pd.notna(result["sharpe"]) else "N/A")
 
 m5, m6, m7, m8 = st.columns(4)
 m5.metric("Max drawdown", f"{result['max_drawdown']:.1%}")

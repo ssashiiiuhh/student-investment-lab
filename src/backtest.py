@@ -17,11 +17,50 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from src.calculations import defined_sharpe, return_volatility
 
 
 def always_in(_prices: pd.Series) -> pd.Series:
     """Baseline strategy: be invested from day one."""
     return pd.Series(1.0, index=_prices.index)
+
+
+def _strategy_returns(prices: pd.Series, signal: pd.Series, cost: float):
+    """Apply yesterday's target at the start of each observed return interval.
+
+    The risky asset and cash form a self-financing portfolio. Cash earns zero.
+    Rebalance from the drifted pre-trade weight to the target post-cost weight.
+    Fees are a fraction of traded notional, paid before the interval return.
+    No forced liquidation occurs at the end of the sample.
+    """
+    if prices.empty or not prices.index.is_unique or not prices.index.is_monotonic_increasing:
+        raise ValueError("Prices must have nonempty, unique, sorted dates.")
+    if not isinstance(signal, pd.Series) or not signal.index.equals(prices.index):
+        raise ValueError("Signal dates must match price dates.")
+    if not np.isfinite(prices.to_numpy(dtype=float)).all() or (prices <= 0).any():
+        raise ValueError("Prices must be finite and positive.")
+    if not signal.between(0, 1).all() or signal.isna().any():
+        raise ValueError("Signal positions must be between 0 and 1.")
+    if not np.isfinite(cost) or not 0 <= cost < 1:
+        raise ValueError("Transaction cost must be finite and in [0, 1).")
+    position = signal.shift(1).fillna(0.0)
+    asset_returns = prices.pct_change().fillna(0.0)
+    returns = pd.Series(0.0, index=prices.index)
+    turnover = pd.Series(0.0, index=prices.index)
+    pretrade_weight = 0.0
+    for i in range(1, len(prices)):
+        target = float(position.iloc[i])
+        difference = target - pretrade_weight
+        # Solve trade = target * (1 - fee * abs(trade)) - pretrade_weight.
+        trade = difference / (1 + cost * target if difference >= 0 else 1 - cost * target)
+        traded = abs(trade) if abs(difference) > 1e-14 else 0.0
+        fee = cost * traded
+        market_return = float(asset_returns.iloc[i])
+        growth = 1 + target * market_return
+        turnover.iloc[i] = traded
+        returns.iloc[i] = (1 - fee) * growth - 1
+        pretrade_weight = target * (1 + market_return) / growth
+    return returns, position, turnover
 
 
 def backtest(prices: pd.Series, signal: pd.Series, cost: float = 0.001) -> dict:
@@ -30,25 +69,16 @@ def backtest(prices: pd.Series, signal: pd.Series, cost: float = 0.001) -> dict:
     Parameters
     ----------
     prices : price series (must be positive)
-    signal : 0/1 series telling us whether to hold on that day
-    cost   : per-day transaction cost fraction (default 0.1%)
+    signal : target exposure between 0 and 1, applied on the next day
+    cost   : cost fraction per unit of position turnover (default 0.1%)
 
     Returns dict with strategy stats: total_return, cagr, win share
     of days in market.
     """
-    if not isinstance(signal, pd.Series) or len(signal) != len(prices):
-        raise ValueError("Signal series must match the price series length.")
-    if not signal.isin([0, 1]).all():
-        raise ValueError("Signal must contain only 0s and 1s.")
-    if prices.iloc[0] <= 0:
-        raise ValueError("Prices must be positive.")
-
     # NOTE: signal.shift(1) means today's decision applies to tomorrow's
     # return, because today's close isn't known until the day ends.
     # See README "Portfolio calculation assumption" for details.
-    daily = prices.pct_change().fillna(0)
-    strategy_returns = daily * signal.shift(1).fillna(1)  # react next day
-    strategy_returns = strategy_returns - signal.shift(1).abs() * cost
+    strategy_returns, _, _ = _strategy_returns(prices, signal, cost)
 
     n_years = max((prices.index[-1] - prices.index[0]).days, 1) / 365.25
     return {
@@ -86,7 +116,7 @@ def ma_crossover_signal(prices: pd.Series, fast: int = 50, slow: int = 200) -> p
 
 
 def backtest_strategy(prices: pd.Series, signal: pd.Series, cost: float = 0.001) -> dict:
-    """Backtest a 0/1 market/cash strategy with full diagnostics.
+    """Backtest a market/cash strategy with target exposure between 0 and 1.
 
     Look-ahead protection: the decision for day *t* is applied to the
     return of day *t+1* (``signal.shift(1)``), because today's close is
@@ -99,42 +129,28 @@ def backtest_strategy(prices: pd.Series, signal: pd.Series, cost: float = 0.001)
     * ``volatility`` — annualised stdev of the strategy's own daily returns
     * ``sharpe`` — (CAGR − risk-free) / volatility, rf default 4%
     * ``max_drawdown`` — worst peak-to-trough decline of the equity curve
-    * ``trade_count`` — number of entries/exits actually taken
+    * ``trade_count`` — number of applied position changes
     * ``final_value`` — end value of a $1 portfolio
     * ``equity_curve`` — daily $ value path (starts at 1)
     * ``drawdown`` — daily drawdown series (<= 0)
     * ``positions`` — day-by-day holdings actually applied (0/1)
     """
-    if not isinstance(signal, pd.Series) or len(signal) != len(prices):
-        raise ValueError("Signal series must match the price series length.")
-    if not signal.isin([0, 1]).all():
-        raise ValueError("Signal must contain only 0s and 1s.")
-    if prices.iloc[0] <= 0:
-        raise ValueError("Prices must be positive.")
-    if cost < 0:
-        raise ValueError("Transaction cost must be non-negative.")
-
-    daily_returns = prices.pct_change().fillna(0.0)
-    position = signal.shift(1).fillna(0.0)  # apply yesterday's decision; day 1 = cash
-
-    strategy_returns = daily_returns * position - position.abs() * cost
+    strategy_returns, position, turnover = _strategy_returns(prices, signal, cost)
 
     equity_curve = (1 + pd.Series(strategy_returns, index=prices.index)).cumprod()
     drawdown = equity_curve / equity_curve.cummax() - 1.0
 
     n_years = max((prices.index[-1] - prices.index[0]).days, 1) / 365.25
     annualised = float(equity_curve.iloc[-1] ** (1 / n_years) - 1)
-    volatility = float(pd.Series(strategy_returns).std() * np.sqrt(252))
+    volatility = return_volatility(strategy_returns)
 
-    trade_count = int((signal.diff().abs() == 1).sum())
-    if signal.iloc[0] == 1:
-        trade_count += 1  # entering on day one counts as a trade
+    trade_count = int((turnover > 0).sum())
 
     return {
         "annualised_return": annualised,
         "cumulative_return": float(equity_curve.iloc[-1] - 1),
         "volatility": volatility,
-        "sharpe": (annualised - 0.04) / volatility if volatility > 0 else 0.0,
+        "sharpe": defined_sharpe(annualised, 0.04, volatility),
         "max_drawdown": float(drawdown.min()),
         "trade_count": trade_count,
         "final_value": float(equity_curve.iloc[-1]),

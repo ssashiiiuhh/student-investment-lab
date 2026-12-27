@@ -138,7 +138,7 @@ if st.button("Analyse portfolio", type="primary"):
         pm1.metric("Cumulative return", f"{result['cumulative_return']:+.1%}")
         pm2.metric("Annualised return", f"{result['annual_return']:+.1%}")
         pm3.metric("Volatility (ann.)", f"{result['volatility']:.1%}")
-        pm4.metric("Sharpe ratio", f"{result['sharpe']:.2f}")
+        pm4.metric("Sharpe ratio", f"{result['sharpe']:.2f}" if pd.notna(result["sharpe"]) else "N/A")
         pm5.metric("Max drawdown", f"{result['max_drawdown']:.1%}")
 
         st.plotly_chart(portfolio_value_chart(result["value_path"]), use_container_width=True)
@@ -156,9 +156,11 @@ if st.button("Analyse portfolio", type="primary"):
         st.plotly_chart(correlation_heatmap(result["correlation"]), use_container_width=True)
 
         st.subheader("Return contribution by holding")
-        contrib = pd.DataFrame(
-            {t: v for t, v in result["contributions"].items()}
-        )
+        contributions = result["contributions"]
+        if all(pd.api.types.is_scalar(v) for v in contributions.values()):
+            contrib = pd.Series(contributions, name="Contribution").to_frame()
+        else:
+            contrib = pd.DataFrame(contributions)
         st.dataframe(contrib.style.format("{:+.1%}"))
 
     except ValueError as exc:

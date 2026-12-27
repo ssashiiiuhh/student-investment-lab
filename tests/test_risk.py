@@ -77,9 +77,9 @@ def test_anti_correlated_holdings_give_negative_correlation():
 # ----------------------------------------------------- alignment
 
 def test_dates_are_aligned_not_filled():
-    """A stock missing on some dates must keep NaN, not 0."""
-    a = series(100, 105, 110)
-    b = pd.Series([100.0, np.nan, 108.0], index=a.index)
+    """Absent benchmark dates are aligned without filling prices."""
+    a = series(100, 105, 110, 115)
+    b = pd.Series([100.0, 108.0, 112.0], index=a.index[[0, 2, 3]])
     aligned_a = a.loc[a.index.intersection(b.index)]
     assert aligned_a is not None and len(aligned_a) == 3
     # risk_dashboard aligns internally; verify its value_path length equals

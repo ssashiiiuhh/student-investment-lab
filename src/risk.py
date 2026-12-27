@@ -30,7 +30,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from src.calculations import cagr, max_drawdown
+from src.calculations import (
+    annualized_covariance, cagr, max_drawdown, return_volatility, rolling_return_volatility,
+)
 from src.portfolio import METHOD_BUY_AND_HOLD, align_price_data, portfolio_analysis, validate_portfolio
 
 # Pairs with correlation >= this value are flagged as highly correlated.
@@ -73,8 +75,10 @@ def _validate_benchmark(benchmark) -> pd.Series:
     benchmark = _to_price_series(benchmark)
     if benchmark.empty:
         raise ValueError("Benchmark series is empty.")
-    if float(benchmark.iloc[0]) <= 0:
-        raise ValueError("Benchmark prices must be positive.")
+    if not np.isfinite(benchmark.to_numpy(dtype=float)).all() or (benchmark <= 0).any():
+        raise ValueError("Benchmark prices must be finite and positive.")
+    if not benchmark.index.is_unique or not benchmark.index.is_monotonic_increasing:
+        raise ValueError("Benchmark dates must be unique and sorted.")
     return benchmark
 
 
@@ -118,7 +122,7 @@ def risk_dashboard(
 
     # 2. Portfolio analysis: reuse the single source of truth in
     #    src/portfolio.py (buy-and-hold value path, drawdown, etc.).
-    portfolio = _portfolio_summary(aligned_holdings, weights, min_history_days)
+    portfolio = _portfolio_summary(aligned_holdings, weights, min_history_days, risk_free_rate)
 
     value_path = portfolio["value_path"]
     benchmark_returns = aligned[BENCHMARK_KEY].pct_change()
@@ -126,18 +130,19 @@ def risk_dashboard(
     # 3. Portfolio daily returns. NOTE: annual_volatility() applies
     #    pct_change internally, so pass *prices* (value_path), not returns.
     port_returns = value_path.pct_change()
-    annual_vol = float(port_returns.std() * np.sqrt(252))
+    annual_vol = return_volatility(port_returns)
 
     # 4. Beta against the benchmark: cov(portfolio, benchmark) / var(benchmark)
     #    on aligned daily returns. pandas' cov skips NaN pairwise, so the
     #    first row (which is NaN after pct_change) does not poison the result.
     #    If the benchmark never moves, beta is undefined -> NaN.
-    benchmark_var = float(benchmark_returns.var())
-    beta = float(port_returns.cov(benchmark_returns) / benchmark_var) if benchmark_var > 0 else float("nan")
+    cov = annualized_covariance(pd.DataFrame({"portfolio": port_returns, "benchmark": benchmark_returns}))
+    benchmark_var = float(cov.loc["benchmark", "benchmark"])
+    beta = float(cov.loc["portfolio", "benchmark"] / benchmark_var) if benchmark_var > 1e-24 else float("nan")
 
     # 5. Rolling volatility: windowed std of daily returns, annualised.
     #    The first (window - 1) values stay NaN so nothing is invented.
-    rolling_vol = port_returns.rolling(rolling_window).std() * np.sqrt(252)
+    rolling_vol = rolling_return_volatility(port_returns, rolling_window)
 
     return {
         "annual_return": float(cagr(value_path)),
@@ -166,11 +171,10 @@ def risk_dashboard(
 
 
 def _portfolio_summary(prices: dict[str, pd.Series], weights: dict[str, float],
-                       min_history_days: int) -> dict:
+                       min_history_days: int, risk_free_rate: float = 0.04) -> dict:
     """Thin wrapper so risk_dashboard reuses the single portfolio_analysis."""
-    fractions = validate_portfolio(list(prices.keys()), [w * 100 for w in weights.values()])
-    return portfolio_analysis(prices, fractions, method=METHOD_BUY_AND_HOLD,
-                              min_history_days=min_history_days)
+    return portfolio_analysis(prices, weights, method=METHOD_BUY_AND_HOLD,
+                              min_history_days=min_history_days, risk_free_rate=risk_free_rate)
 
 
 def drawdown_series(value_path: pd.Series) -> pd.Series:

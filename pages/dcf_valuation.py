@@ -20,7 +20,7 @@ import streamlit as st
 
 from src.charts import dcf_equity_bridge_chart, dcf_value_chart
 from src.company_research import annual_balance_sheet, financial_statements, get_company_profile
-from src.dcf import DCFInputs, dcf_sensitivity_table, dcf_valuation, interpret_dcf
+from src.dcf import DCFInputs, balance_sheet_cash_debt, dcf_sensitivity_table, dcf_valuation, interpret_dcf
 from src.market_data import validate_ticker
 
 st.set_page_config(page_title="DCF Valuation", layout="wide")
@@ -102,10 +102,7 @@ if run:
 
     # Cash / debt from the balance sheet when reported; None means "not
     # available" and is handled by dcf_valuation (never zero-filled silently).
-    cash = balance.get("Cash And Cash Equivalents") if "Cash And Cash Equivalents" in balance.columns else None
-    debt = balance.get("Total Debt") if "Total Debt" in balance.columns else None
-    cash = float(cash.iloc[0]) if cash is not None and not pd.isna(cash.iloc[0]) else None
-    debt = float(debt.iloc[0]) if debt is not None and not pd.isna(debt.iloc[0]) else None
+    cash, debt = balance_sheet_cash_debt(balance)
 
     shares = profile.get("shares_outstanding")
     price = profile.get("price")

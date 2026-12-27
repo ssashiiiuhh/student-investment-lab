@@ -39,6 +39,7 @@ of the statements (Yahoo Finance's currency for the ticker).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import pandas as pd
 
@@ -78,6 +79,12 @@ def validate_dcf_inputs(inputs: DCFInputs) -> None:
     Includes the key constraint ``wacc > terminal_growth`` so the Gordon
     terminal value converges, plus range checks on every field.
     """
+    for name in ("revenue_growth", "operating_margin", "tax_rate",
+                 "depreciation_pct", "capex_pct", "working_capital_pct",
+                 "wacc", "terminal_growth"):
+        value = getattr(inputs, name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number.")
     if inputs.revenue_growth <= -1.0:
         raise ValueError("revenue_growth must be greater than -100%.")
     if not 0.0 <= inputs.tax_rate < 1.0:
@@ -91,14 +98,6 @@ def validate_dcf_inputs(inputs: DCFInputs) -> None:
         )
     if not isinstance(inputs.forecast_years, int) or inputs.forecast_years < 1:
         raise ValueError("forecast_years must be a positive integer.")
-    for name in ("revenue_growth", "operating_margin", "tax_rate",
-                 "depreciation_pct", "capex_pct", "working_capital_pct",
-                 "wacc", "terminal_growth"):
-        value = getattr(inputs, name)
-        if value is None or not isinstance(value, (int, float)):
-            raise ValueError(f"{name} must be a number.")
-        if pd.isna(value):
-            raise ValueError(f"{name} must be a finite number.")
 
 
 def _first_value(frame: pd.DataFrame | None, names: tuple[str, ...]) -> float | None:
@@ -110,11 +109,17 @@ def _first_value(frame: pd.DataFrame | None, names: tuple[str, ...]) -> float | 
     if frame is None or frame.empty:
         return None
     for name in names:
-        if name in frame.columns:
-            series = frame[name]
-            if series is not None and not series.empty and not pd.isna(series.iloc[0]):
-                return float(series.iloc[0])
+        if name in frame.index:
+            series = frame.loc[name].sort_index(ascending=False)
+            value = series.iloc[0]
+            if pd.notna(value) and math.isfinite(float(value)):
+                return float(value)
     return None
+
+
+def balance_sheet_cash_debt(balance: pd.DataFrame) -> tuple[float | None, float | None]:
+    """Read the latest reported cash and debt from a Yahoo balance sheet."""
+    return _first_value(balance, _CASH_ROWS), _first_value(balance, _DEBT_ROWS)
 
 
 def dcf_valuation(
@@ -171,11 +176,16 @@ def dcf_valuation(
         raise ValueError("statements frame is empty — nothing to value.")
     if "revenue" not in statements.columns or "operating_income" not in statements.columns:
         raise ValueError("statements must contain 'revenue' and 'operating_income' columns.")
-    if shares_outstanding is None or shares_outstanding <= 0:
+    if shares_outstanding is None or not math.isfinite(shares_outstanding) or shares_outstanding <= 0:
         raise ValueError("shares_outstanding must be positive.")
 
     ordered = statements.sort_index()  # oldest -> newest, deterministic
     base_revenue = float(ordered["revenue"].iloc[-1])
+    if not math.isfinite(base_revenue) or base_revenue <= 0:
+        raise ValueError("Latest revenue must be finite and positive.")
+    for value in (cash, debt, preferred_equity, minority_interest):
+        if value is not None and not math.isfinite(value):
+            raise ValueError("Equity bridge inputs must be finite.")
 
     forecasts: list[float] = []
     fcff: list[float] = []

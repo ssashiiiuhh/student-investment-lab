@@ -34,7 +34,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.calculations import annual_volatility, cagr, max_drawdown
+from src.calculations import annualized_covariance, cagr, defined_sharpe, max_drawdown, return_volatility
+import numpy as np
 from src.market_data import validate_ticker
 
 METHOD_BUY_AND_HOLD = "buy_and_hold"
@@ -76,7 +77,10 @@ def parse_portfolio_entries(text: str) -> list[tuple[str, float]]:
             raise ValueError(
                 f"Weight for '{ticker.strip()}' must be positive, got {weight}."
             )
-        entries.append((validate_ticker(ticker), weight))
+        symbol = validate_ticker(ticker)
+        if any(t == symbol for t, _ in entries):
+            raise ValueError(f"Duplicate ticker: {symbol}.")
+        entries.append((symbol, weight))
 
     if not entries:
         raise ValueError("No holdings found. Enter e.g. 'AAPL:60, MSFT:40'.")
@@ -98,13 +102,14 @@ def validate_portfolio(tickers: list[str], weights: list[float]) -> dict[str, fl
     if len(tickers) != len(weights):
         raise ValueError("One weight is missing for some ticker.")
 
-    for t in tickers:
-        validate_ticker(t)
+    normalized = [validate_ticker(t) for t in tickers]
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("Duplicate tickers are not allowed.")
 
     for t, w in zip(tickers, weights):
         if isinstance(w, bool) or not isinstance(w, (int, float)):
             raise ValueError(f"Weight for '{t}' must be a number, got {type(w).__name__}.")
-        if w <= 0:
+        if not np.isfinite(w) or w <= 0:
             raise ValueError(f"Weight for '{t}' must be positive, got {w}.")
 
     total = sum(weights)
@@ -173,6 +178,8 @@ def portfolio_analysis(
     prices = normalized_prices
 
     if isinstance(weights, dict):
+        if set(weights) != set(prices):
+            raise ValueError("Weight tickers must match price tickers.")
         tickers = list(weights.keys())
         weight_values = list(weights.values())
     else:
@@ -187,6 +194,11 @@ def portfolio_analysis(
     # convert fractions to percent here so the sum check is consistent.
     weights = validate_portfolio(tickers, [w * 100 for w in weight_values])
     aligned = align_price_data(prices)
+    for ticker, series in aligned.items():
+        if not series.index.is_unique or not series.index.is_monotonic_increasing:
+            raise ValueError(f"Dates for '{ticker}' must be unique and sorted.")
+        if not np.isfinite(series.to_numpy(dtype=float)).all() or (series <= 0).any():
+            raise ValueError(f"Prices for '{ticker}' must be finite and positive on all aligned dates.")
 
     if len(aligned[next(iter(aligned))]) < min_history_days:
         raise ValueError(
@@ -218,16 +230,18 @@ def portfolio_analysis(
         contributions = {t: returns[t] * w for t, w in weights.items()}
 
     daily = port_value.pct_change()
+    volatility = return_volatility(daily)
+    covariance = annualized_covariance(returns)
+    scale = np.sqrt(np.diag(covariance))
+    correlation = covariance.div(scale, axis=0).div(scale, axis=1)
     return {
         "method": method,
         "cumulative_return": float(port_value.iloc[-1] - 1),
         "annual_return": float(cagr(port_value)),
-        "volatility": float(annual_volatility(daily)),
+        "volatility": volatility,
         "max_drawdown": float(max_drawdown(port_value)),
-        "sharpe": float((cagr(port_value) - risk_free_rate) / annual_volatility(daily))
-        if annual_volatility(daily) > 0
-        else 0.0,
+        "sharpe": defined_sharpe(cagr(port_value), risk_free_rate, volatility),
         "contributions": contributions,
-        "correlation": returns.corr(),
+        "correlation": correlation,
         "value_path": port_value,
     }

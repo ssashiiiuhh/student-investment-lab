@@ -101,7 +101,7 @@ if analyse:
     m1.metric("Annualised return", f"{result['annual_return']:+.1%}")
     m2.metric("Annualised volatility", f"{result['annual_volatility']:.1%}")
     m3.metric("Max drawdown", f"{result['max_drawdown']:.1%}")
-    m4.metric("Sharpe ratio", f"{result['sharpe']:.2f}")
+    m4.metric("Sharpe ratio", f"{result['sharpe']:.2f}" if pd.notna(result["sharpe"]) else "N/A")
     m5.metric("Beta vs benchmark", f"{result['beta']:.2f}")
 
     st.caption(
