@@ -1,0 +1,1 @@
+"""Tests for Student Investment Research Lab."""
