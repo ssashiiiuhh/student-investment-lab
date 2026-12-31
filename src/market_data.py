@@ -44,6 +44,48 @@ def validate_period(period: str) -> str:
     return period
 
 
+def flatten_price_columns(data: pd.DataFrame) -> pd.DataFrame:
+    """Flatten ``(field, ticker)`` MultiIndex columns so 'Close' etc. work directly.
+
+    Returns a copy — ``@st.cache_data`` hands the same frame to every caller,
+    so the cached object must never be mutated in place.
+    """
+    if isinstance(data.columns, pd.MultiIndex):
+        data = data.copy()
+        data.columns = data.columns.get_level_values(0)
+    return data
+
+
+def close_price_series(data) -> pd.Series:
+    """Reduce any yfinance price output to one adjusted-close series.
+
+    Accepts a plain Series, a flat OHLCV frame, or the ``(field, ticker)``
+    MultiIndex frame ``yf.download`` returns for a single ticker. A frame
+    without a ``Close`` column is accepted only when it already holds a
+    single price column (a caller may have extracted ``Close`` first).
+    Raises ``ValueError`` when the shape cannot be resolved unambiguously —
+    never picks an arbitrary column.
+    """
+    if isinstance(data, pd.DataFrame):
+        data = flatten_price_columns(data)
+        if "Close" in data.columns:
+            out = data["Close"]
+            if isinstance(out, pd.DataFrame):
+                if out.shape[1] != 1:
+                    raise ValueError("Expected one Close series per ticker.")
+                out = out.iloc[:, 0]
+            data = out
+        elif data.shape[1] == 1:
+            # Already squeezed to a single price column; accept it rather
+            # than double-extracting.
+            data = data.iloc[:, 0]
+        else:
+            raise ValueError("DataFrame price input must contain a 'Close' column.")
+    if not isinstance(data, pd.Series):
+        raise ValueError("Price inputs must be pandas Series or DataFrames.")
+    return data
+
+
 def get_price_history(ticker: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
     """Return OHLCV history for one ticker as a DataFrame.
 

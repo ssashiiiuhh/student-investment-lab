@@ -20,7 +20,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.calculations import annual_volatility, cagr, max_drawdown, total_return
-from src.market_data import get_price_history_cached, validate_ticker
+from src.market_data import flatten_price_columns, get_price_history_cached, validate_ticker
 
 st.set_page_config(page_title="Student Investment Lab", layout="wide")
 st.title("Student Investment Research Lab")
@@ -73,8 +73,7 @@ if data.empty:
     st.stop()
 
 # yfinance returns MultiIndex columns; flatten so 'Close' etc. work directly.
-if isinstance(data.columns, pd.MultiIndex):
-    data.columns = data.columns.get_level_values(0)
+data = flatten_price_columns(data)
 
 # ------------------------------ Chart ----------------------------------
 st.subheader(f"{ticker} price history")

@@ -13,7 +13,6 @@ controls and renders the figures.
 """
 from __future__ import annotations
 
-import pandas as pd
 import streamlit as st
 
 from src.company_research import (
@@ -29,7 +28,7 @@ from src.company_research import (
     ratio_explanations,
     valuation_snapshot,
 )
-from src.market_data import get_price_history_cached, validate_ticker
+from src.market_data import close_price_series, get_price_history_cached, validate_ticker
 from src.charts import (
     company_price_chart,
     free_cash_flow_chart,
@@ -82,10 +81,7 @@ if analyse:
         st.error(str(exc))
         st.stop()
 
-    if isinstance(prices.columns, pd.MultiIndex):
-        prices = prices["Close"]
-        if isinstance(prices, pd.DataFrame):
-            prices = prices.iloc[:, 0]
+    prices = close_price_series(prices)
 
     history = financial_history(statements)
     equity = annual_balance_sheet(ticker).get("Stockholders Equity")

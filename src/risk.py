@@ -34,6 +34,7 @@ from src.calculations import (
     annualized_covariance, annual_volatility, cagr, max_drawdown, return_volatility,
     rolling_return_volatility,
 )
+from src.market_data import close_price_series
 from src.portfolio import METHOD_BUY_AND_HOLD, align_price_data, portfolio_analysis, validate_portfolio
 
 # Pairs with correlation >= this value are flagged as highly correlated.
@@ -46,36 +47,11 @@ CONCENTRATION_THRESHOLD = 0.40
 BENCHMARK_KEY = "__benchmark__"
 
 
-def _to_price_series(value) -> pd.Series:
-    """Normalise a price input to a 1-D Series.
-
-    yfinance returns ``(field, ticker)`` MultiIndex columns for single
-    tickers; accept both plain Series and those DataFrames by pulling the
-    Close column when present.
-    """
-    if isinstance(value, pd.DataFrame):
-        if "Close" in value.columns:
-            out = value["Close"]
-            if isinstance(out, pd.DataFrame):
-                if out.shape[1] != 1:
-                    raise ValueError("Expected one Close series per ticker.")
-                return out.iloc[:, 0]
-            return out
-        if value.shape[1] == 1:
-            # A page already flattened to a single column (e.g. after
-            # benchmark["Close"]); accept it rather than double-extracting.
-            return value.iloc[:, 0]
-        raise ValueError("DataFrame price input must contain a 'Close' column.")
-    if not isinstance(value, pd.Series):
-        raise ValueError("Price inputs must be pandas Series or DataFrames.")
-    return value
-
-
 def _validate_benchmark(benchmark) -> pd.Series:
     """Guard the benchmark series before any metric is computed."""
     if benchmark is None or (hasattr(benchmark, "empty") and benchmark.empty):
         raise ValueError("Benchmark series is missing or empty.")
-    benchmark = _to_price_series(benchmark)
+    benchmark = close_price_series(benchmark)
     if benchmark.empty:
         raise ValueError("Benchmark series is empty.")
     if not np.isfinite(benchmark.to_numpy(dtype=float)).all() or (benchmark <= 0).any():
@@ -117,7 +93,7 @@ def risk_dashboard(
     benchmark = _validate_benchmark(benchmark)
     # Normalise any yfinance DataFrames to plain close-price series so the
     # alignment and maths below operate on simple 1-D series.
-    prices = {t: _to_price_series(p) for t, p in prices.items()}
+    prices = {t: close_price_series(p) for t, p in prices.items()}
 
     # 1. Align everything (holdings + benchmark) on common dates.
     aligned = align_price_data({**prices, BENCHMARK_KEY: benchmark})

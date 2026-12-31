@@ -29,7 +29,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.backtest import backtest_strategy, ma_crossover_signal, validate_price_history
-from src.market_data import get_price_history_cached, validate_ticker
+from src.market_data import close_price_series, get_price_history_cached, validate_ticker
 
 st.set_page_config(page_title="Strategy Backtester", layout="wide")
 st.title("Strategy Backtester")
@@ -42,22 +42,26 @@ st.caption(
 )
 
 # ----------------------------- Controls ------------------------------------
-col_ctrl = st.columns([2, 1, 1, 1, 1])
+col_ctrl = st.columns([2, 1, 1, 1, 1, 1, 1])
 with col_ctrl[0]:
     ticker_input = st.text_input("Ticker", value="AAPL", help="e.g. AAPL, MSFT, KO")
 with col_ctrl[1]:
-    fast_window = st.number_input("Fast MA", min_value=2, max_value=200, value=50, step=1)
+    period = st.selectbox(
+        "Period", ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "max"], index=5,
+        help="Longer periods give the slow moving average more history.",
+    )
 with col_ctrl[2]:
-    slow_window = st.number_input("Slow MA", min_value=3, max_value=400, value=200, step=1)
+    fast_window = st.number_input("Fast MA", min_value=2, max_value=200, value=50, step=1)
 with col_ctrl[3]:
+    slow_window = st.number_input("Slow MA", min_value=3, max_value=400, value=200, step=1)
+with col_ctrl[4]:
     cost_pct = st.number_input(
         "Transaction cost %", min_value=0.0, max_value=5.0, value=0.1, step=0.1,
         help="Per-trade cost deducted whenever the position changes.",
     )
-with col_ctrl[4]:
+with col_ctrl[5]:
     compare_benchmark = st.checkbox("Compare vs benchmark", value=True)
-
-with col_ctrl[5] if len(col_ctrl) > 5 else st.container():
+with col_ctrl[6]:
     benchmark_input = st.text_input("Benchmark ticker", value="SPY") if compare_benchmark else ""
 
 # ------------------------------ Data ---------------------------------------
@@ -68,7 +72,7 @@ except ValueError as exc:
     st.stop()
 
 try:
-    data = get_price_history_cached(ticker, period="5y")
+    data = get_price_history_cached(ticker, period=period)
 except ValueError as exc:
     st.error(str(exc))
     st.stop()
@@ -77,23 +81,13 @@ if data is None or data.empty:
     st.warning(f"No price data for '{ticker}'. Try another symbol.")
     st.stop()
 
-# yfinance may return MultiIndex columns; flatten like app.py does.
-if isinstance(data.columns, pd.MultiIndex):
-    data.columns = data.columns.get_level_values(0)
-
 # --------------------------- Backtest ------------------------------
 if fast_window >= slow_window:
     st.error("Fast MA window must be smaller than the slow MA window.")
     st.stop()
 
 try:
-    if "Close" not in data.columns:
-        raise ValueError("Closing prices are unavailable.")
-    prices = data["Close"].astype(float)
-    if isinstance(prices, pd.DataFrame):
-        if prices.shape[1] != 1:
-            raise ValueError("Expected one closing-price series.")
-        prices = prices.iloc[:, 0]
+    prices = close_price_series(data).astype(float)
     validate_price_history(prices)
     if len(prices) <= slow_window:
         st.warning("Insufficient stock history for the slow MA and a subsequent execution day.")
@@ -109,16 +103,8 @@ bench_prices = None
 bench_result = None
 if compare_benchmark and benchmark_input.strip():
     try:
-        bench = get_price_history_cached(validate_ticker(benchmark_input), period="5y")
-        if isinstance(bench.columns, pd.MultiIndex):
-            bench.columns = bench.columns.get_level_values(0)
-        if "Close" not in bench.columns:
-            raise ValueError("Closing prices are unavailable.")
-        bench_prices = bench["Close"].astype(float)
-        if isinstance(bench_prices, pd.DataFrame):
-            if bench_prices.shape[1] != 1:
-                raise ValueError("Expected one closing-price series.")
-            bench_prices = bench_prices.iloc[:, 0]
+        bench = get_price_history_cached(validate_ticker(benchmark_input), period=period)
+        bench_prices = close_price_series(bench).astype(float)
         validate_price_history(bench_prices)
         if len(bench_prices) <= slow_window:
             raise ValueError("Insufficient history for the slow MA and execution.")

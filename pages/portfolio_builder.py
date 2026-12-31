@@ -9,7 +9,7 @@ from src.charts import (
     allocation_pie, correlation_heatmap, drawdown_chart, portfolio_value_chart,
     stock_performance_chart,
 )
-from src.market_data import get_price_history_cached
+from src.market_data import close_price_series, get_price_history_cached
 from src.portfolio import (
     METHOD_BUY_AND_HOLD, METHOD_DAILY_REBALANCED, align_price_data,
     parse_portfolio_entries, portfolio_analysis, validate_portfolio,
@@ -52,14 +52,9 @@ if st.button("Analyse portfolio", type="primary"):
         prices = {}
         for ticker in tickers:
             data = get_price_history_cached(ticker, period=period)
-            if data is None or data.empty or "Close" not in data.columns:
+            if data is None or data.empty:
                 raise ValueError(f"No closing prices available for '{ticker}'.")
-            close = data["Close"]
-            if isinstance(close, pd.DataFrame):
-                if close.shape[1] != 1:
-                    raise ValueError(f"Expected one closing-price series for '{ticker}'.")
-                close = close.iloc[:, 0]
-            prices[ticker] = close.astype(float)
+            prices[ticker] = close_price_series(data).astype(float)
         result = portfolio_analysis(prices, weights, method=method, transaction_cost_bps=cost_bps)
         aligned = align_price_data(prices)
     except ValueError as exc:
