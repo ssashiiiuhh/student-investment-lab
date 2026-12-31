@@ -20,7 +20,10 @@ import streamlit as st
 
 from src.charts import dcf_equity_bridge_chart, dcf_value_chart
 from src.company_research import annual_balance_sheet, financial_statements, get_company_profile
-from src.dcf import DCFInputs, balance_sheet_cash_debt, dcf_sensitivity_table, dcf_valuation, interpret_dcf
+from src.dcf import (
+    DCFInputs, balance_sheet_cash_debt, balance_sheet_claims, dcf_sensitivity_table,
+    dcf_valuation, interpret_dcf,
+)
 from src.market_data import validate_ticker
 
 st.set_page_config(page_title="DCF Valuation", layout="wide")
@@ -103,6 +106,7 @@ if run:
     # Cash / debt from the balance sheet when reported; None means "not
     # available" and is handled by dcf_valuation (never zero-filled silently).
     cash, debt = balance_sheet_cash_debt(balance)
+    preferred, minority = balance_sheet_claims(balance)
 
     shares = profile.get("shares_outstanding")
     price = profile.get("price")
@@ -120,7 +124,8 @@ if run:
     )
 
     try:
-        result = dcf_valuation(statements, shares, assumptions, cash=cash, debt=debt)
+        result = dcf_valuation(statements, shares, assumptions, cash=cash, debt=debt,
+                               preferred_equity=preferred, minority_interest=minority)
     except ValueError as exc:
         st.error(str(exc))
         st.stop()
@@ -131,7 +136,10 @@ if run:
     # ------------------- Headline metrics ---------------------
     st.subheader(f"{ticker} — intrinsic value estimate")
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Intrinsic value / share", f"{result['intrinsic_value_per_share']:.2f}")
+    per_share = result["intrinsic_value_per_share"]
+    m1.metric("Intrinsic value / share", f"{per_share:.2f}" if per_share is not None else "Not available")
+    for note in result["notes"]:
+        st.warning(note)
     m2.metric("Current price", f"{price:.2f}" if price else "Not available")
     if interpretation["upside"] is not None:
         m3.metric("Implied upside / (downside)", f"{interpretation['upside']:+.1%}")
@@ -146,6 +154,8 @@ if run:
         "EBIT": statements["operating_income"].iloc[-1] if "operating_income" in statements.columns else None,
         "Cash": cash,
         "Debt": debt,
+        "Preferred equity": preferred,
+        "Minority interest": minority,
         "Shares outstanding": shares,
     }
     st.table(
@@ -184,7 +194,9 @@ if run:
     )
     wacc_grid = [wacc_input - 0.02, wacc_input - 0.01, wacc_input, wacc_input + 0.01, wacc_input + 0.02]
     growth_grid = [terminal_growth_input - 0.01, terminal_growth_input, terminal_growth_input + 0.01]
-    sensitivity = dcf_sensitivity_table(statements, shares, assumptions, wacc_grid, growth_grid, cash=cash, debt=debt)
+    sensitivity = dcf_sensitivity_table(statements, shares, assumptions, wacc_grid, growth_grid,
+                                        cash=cash, debt=debt, preferred_equity=preferred,
+                                        minority_interest=minority)
     st.dataframe(
         sensitivity.style.format("{:,.2f}"),
         use_container_width=True,
@@ -193,10 +205,11 @@ if run:
     # ------------------- Valuation breakdown ---------
     st.subheader("Valuation breakdown")
     b1, b2 = st.columns(2)
-    with b1:
-        st.plotly_chart(dcf_value_chart(result, currency=currency), use_container_width=True)
-    with b2:
-        st.plotly_chart(dcf_equity_bridge_chart(result, currency=currency), use_container_width=True)
+    if per_share is not None:
+        with b1:
+            st.plotly_chart(dcf_value_chart(result, currency=currency), use_container_width=True)
+        with b2:
+            st.plotly_chart(dcf_equity_bridge_chart(result, currency=currency), use_container_width=True)
 
     # ------------------- Interpretation ---------------
     st.subheader("What this means")

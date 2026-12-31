@@ -79,10 +79,6 @@ if analyse:
         st.error(str(exc))
         st.stop()
 
-    # yfinance returns (field, ticker) MultiIndex columns; flatten like app.py.
-    if isinstance(benchmark.columns, pd.MultiIndex):
-        benchmark = benchmark["Close"]
-
     weights = {t: w / 100 for t, w in entries}  # fractions 0..1
 
     try:
@@ -102,12 +98,12 @@ if analyse:
     m2.metric("Annualised volatility", f"{result['annual_volatility']:.1%}")
     m3.metric("Max drawdown", f"{result['max_drawdown']:.1%}")
     m4.metric("Sharpe ratio", f"{result['sharpe']:.2f}" if pd.notna(result["sharpe"]) else "N/A")
-    m5.metric("Beta vs benchmark", f"{result['beta']:.2f}")
+    m5.metric("Beta vs benchmark", f"{result['beta']:.2f}" if pd.notna(result["beta"]) else "N/A")
 
     st.caption(
-        "Beta measures how much the portfolio moves relative to the "
-        "benchmark: 1.00 means it tracks the benchmark; >1 amplifies its "
-        "moves; <1 (or negative) dampens them."
+        "Beta measures sensitivity to benchmark returns. Positive beta indicates "
+        "same-direction sensitivity; negative beta indicates inverse sensitivity. "
+        "Values above 1 or below −1 indicate amplified sensitivity in magnitude."
     )
 
     # ------------------- Visualisations ---------------------
@@ -116,7 +112,7 @@ if analyse:
         st.subheader("Cumulative performance vs benchmark")
         st.plotly_chart(
             cumulative_performance_chart(
-                {"Portfolio": result["value_path"], "Benchmark": benchmark}
+                {"Portfolio": result["value_path"], "Benchmark": result["benchmark_prices"]}
             ),
             use_container_width=True,
         )
@@ -129,14 +125,7 @@ if analyse:
         st.plotly_chart(correlation_heatmap(result["correlation"]), use_container_width=True)
     with right:
         st.subheader("Asset volatility comparison")
-        # Flatten yfinance MultiIndex columns, then annualised std of returns.
-        asset_vol = {}
-        for t, series in prices.items():
-            close = series["Close"] if isinstance(series.columns, pd.MultiIndex) else series
-            if isinstance(close, pd.DataFrame):  # single-column result stays a frame
-                close = close.iloc[:, 0]
-            asset_vol[t] = float(close.pct_change().std() * (252 ** 0.5))
-        st.plotly_chart(asset_volatility_chart(asset_vol, result["annual_volatility"]),
+        st.plotly_chart(asset_volatility_chart(result["asset_volatility"], result["annual_volatility"]),
                         use_container_width=True)
 
     st.subheader(f"Rolling volatility ({rolling_window}-day window)")

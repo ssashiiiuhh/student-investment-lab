@@ -22,6 +22,10 @@ htmlcov/
 # Streamlit
 .streamlit/secrets.toml
 
+# Local agent / tooling config
+.agents/
+.claude/settings.local.json
+
 # OS files
 .DS_Store
 Thumbs.db

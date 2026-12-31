@@ -107,9 +107,46 @@ def test_missing_cash_and_debt_are_reported_not_invented():
     stmts = statements(100.0, 20.0, 15.0)
     assumptions = DCFInputs(0.05, 0.20, 0.25, 0.10, 0.10, 0.0, 0.10, 0.03, 5)
     result = dcf_valuation(stmts, 100.0, assumptions)  # cash=None, debt=None
-    # Equity value still computed, with honest notes about the gaps.
-    assert result["cash"] == 0.0 and result["debt"] == 0.0
-    assert any("cash" in n for n in result["notes"])
+    assert result["cash"] is None and result["debt"] is None
+    assert result["enterprise_value"] is not None
+    assert result["equity_value"] is None
+    assert result["intrinsic_value_per_share"] is None
+    assert any("cash" in n.lower() for n in result["notes"])
+
+
+@pytest.mark.parametrize("field,value", [
+    ("capex_pct", -0.01), ("depreciation_pct", -0.01), ("terminal_growth", -1.01),
+])
+def test_invalid_assumptions_rejected(field, value):
+    from dataclasses import replace
+    inputs = DCFInputs(0.05, 0.20, 0.25, 0.10, 0.10, 0, 0.10, 0.03, 5)
+    with pytest.raises(ValueError):
+        validate_dcf_inputs(replace(inputs, **{field: value}))
+
+
+def test_invalid_sensitivity_cells_do_not_crash():
+    inputs = DCFInputs(0, .1, .2, 0, 0, 0, .1, .02, 1)
+    table = dcf_sensitivity_table(statements(100, 10, 8), 10, inputs,
+                                  [-.01, 0, .1], [-.02, -1.1, .1], cash=0, debt=0)
+    assert table.loc[-.01].isna().all()
+    assert table.loc[0].isna().all()
+    assert pd.isna(table.loc[.1, -1.1]) and pd.isna(table.loc[.1, .1])
+    assert pd.notna(table.loc[.1, -.02])
+
+
+def test_preferred_and_minority_claims_in_bridge_and_sensitivity():
+    from src.dcf import balance_sheet_claims
+    balance = pd.DataFrame([[7], [3]], index=["Preferred Stock", "Minority Interest"])
+    preferred, minority = balance_sheet_claims(balance)
+    assert (preferred, minority) == (7, 3)
+    inputs = DCFInputs(0, .1, .2, 0, 0, 0, .1, .02, 1)
+    stmts = statements(100, 10, 8)
+    result = dcf_valuation(stmts, 10, inputs, cash=30, debt=12,
+                           preferred_equity=preferred, minority_interest=minority)
+    assert result["equity_value"] == pytest.approx(108)
+    table = dcf_sensitivity_table(stmts, 10, inputs, [.1], [.02], cash=30, debt=12,
+                                  preferred_equity=preferred, minority_interest=minority)
+    assert table.iloc[0, 0] == pytest.approx(10.8)
 
 
 def test_negative_fcff_does_not_crash():
@@ -134,7 +171,7 @@ def test_currency_is_preserved_in_breakdown():
 def test_sensitivity_table_shape_and_values():
     stmts = statements(100.0, 20.0, 15.0)
     assumptions = DCFInputs(0.05, 0.20, 0.25, 0.10, 0.10, 0.0, 0.10, 0.03, 3)
-    table = dcf_sensitivity_table(stmts, 100.0, assumptions, wacc_grid=[0.08, 0.10, 0.12], growth_grid=[0.0, 0.02, 0.04])
+    table = dcf_sensitivity_table(stmts, 100.0, assumptions, wacc_grid=[0.08, 0.10, 0.12], growth_grid=[0.0, 0.02, 0.04], cash=0, debt=0)
     assert table.shape == (3, 3)
     # Rows are WACC, columns are terminal growth (documented orientation).
     assert list(table.index) == [0.08, 0.10, 0.12]
@@ -147,7 +184,7 @@ def test_sensitivity_table_shape_and_values():
 def test_sensitivity_leaves_divergent_cells_blank():
     stmts = statements(100.0, 20.0, 15.0)
     assumptions = DCFInputs(0.05, 0.20, 0.25, 0.10, 0.10, 0.0, 0.10, 0.03, 2)
-    table = dcf_sensitivity_table(stmts, 100.0, assumptions, wacc_grid=[0.10, 0.12], growth_grid=[0.10, 0.11])
+    table = dcf_sensitivity_table(stmts, 100.0, assumptions, wacc_grid=[0.10, 0.12], growth_grid=[0.10, 0.11], cash=0, debt=0)
     # wacc == growth or below it diverges -> NaN, not a number.
     assert pd.isna(table.loc[0.10, 0.10])
     assert pd.isna(table.loc[0.10, 0.11])
@@ -159,7 +196,7 @@ def test_sensitivity_leaves_divergent_cells_blank():
 def test_interpretation_reports_upside_and_risks():
     stmts = statements(100.0, 20.0, 15.0)
     assumptions = DCFInputs(0.05, 0.20, 0.25, 0.10, 0.10, 0.0, 0.10, 0.03, 3)
-    result = dcf_valuation(stmts, 100.0, assumptions)
+    result = dcf_valuation(stmts, 100.0, assumptions, cash=0, debt=0)
     interpretation = interpret_dcf(result, current_price=150.0)
     assert interpretation["upside"] == pytest.approx(result["intrinsic_value_per_share"] / 150.0 - 1.0)
     assert isinstance(interpretation["risks"], list)

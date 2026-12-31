@@ -217,3 +217,58 @@ def test_weighted_portfolio_is_between_holdings():
     a_ret = prices["AAA"].iloc[-1] / prices["AAA"].iloc[0] - 1
     b_ret = prices["BBB"].iloc[-1] / prices["BBB"].iloc[0] - 1
     assert min(a_ret, b_ret) <= result["cumulative_return"] <= max(a_ret, b_ret)
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_ohlc_uses_close_for_risk_metrics(multi):
+    dates = pd.bdate_range("2024-01-01", periods=4)
+    close = pd.Series([100., 110., 99., 108.9], index=dates)
+    frame = pd.DataFrame({"Open": [900., 800., 700., 600.], "Close": close})
+    if multi:
+        frame.columns = pd.MultiIndex.from_tuples([(c, "AAA") for c in frame.columns])
+    result = risk_dashboard({"AAA": frame}, {"AAA": 1}, frame, min_history_days=2)
+    pd.testing.assert_series_equal(result["benchmark_prices"], close, check_names=False)
+    assert result["beta"] == pytest.approx(1)
+    assert result["asset_volatility"]["AAA"] == pytest.approx(np.sqrt(.013333333333333334 * 252))
+
+
+def test_asset_volatility_uses_aligned_interval_helper():
+    dates = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03",
+                            "2024-01-04", "2024-01-05"])
+    holding = pd.Series([100., 110., 999., 110., 121.], index=dates)
+    benchmark = pd.Series([100., 101., 102., 103.], index=dates[[0, 1, 3, 4]])
+    result = risk_dashboard({"A": holding}, {"A": 1}, benchmark, min_history_days=2)
+    # Returns .1, 0, .1 span 1, 2, 1 weekdays. Drift = .2 / 4.
+    variance = ((.1 - .05) ** 2 + (0 - 2 * .05) ** 2 / 2
+                + (.1 - .05) ** 2) / 2
+    assert result["asset_volatility"]["A"] == pytest.approx(np.sqrt(252 * variance))
+    pd.testing.assert_series_equal(result["benchmark_prices"], benchmark)
+
+
+def test_risk_page_charts_use_aligned_data_and_explain_negative_beta():
+    from pathlib import Path
+    from unittest.mock import patch
+    from streamlit.testing.v1 import AppTest
+    from src.calculations import annual_volatility
+    from src.charts import cumulative_performance_chart, asset_volatility_chart
+
+    dates = pd.bdate_range("2024-01-01", periods=50)
+    holding = pd.DataFrame({"Open": 500., "Close": 100 + np.arange(50) ** 1.2}, index=dates)
+    benchmark = pd.DataFrame({"Open": 900., "Close": 100 + np.arange(50)}, index=dates).drop(dates[10])
+    page = Path(__file__).resolve().parents[1] / "pages/risk_analysis.py"
+    with patch("src.market_data.get_price_history_cached",
+               side_effect=lambda ticker, **kw: benchmark if ticker == "SPY" else holding), \
+         patch("src.charts.cumulative_performance_chart", wraps=cumulative_performance_chart) as perf, \
+         patch("src.charts.asset_volatility_chart", wraps=asset_volatility_chart) as vol:
+        app = AppTest.from_file(page).run()
+        app.text_input[0].set_value("AAPL:100")
+        next(b for b in app.button if b.label == "Analyse risk").click().run()
+    assert not app.exception
+    assert not app.error
+    paths = perf.call_args.args[0]
+    assert paths["Benchmark"].index.equals(paths["Portfolio"].index)
+    pd.testing.assert_series_equal(paths["Benchmark"], benchmark["Close"])
+    assert vol.call_args.args[0]["AAPL"] == pytest.approx(
+        annual_volatility(holding.loc[benchmark.index, "Close"])
+    )
+    assert any("inverse sensitivity" in c.value and "below −1" in c.value for c in app.caption)

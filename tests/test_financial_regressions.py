@@ -128,12 +128,27 @@ def test_portfolio_rejects_invalid_prices(method, bad):
                            method=method, min_history_days=2)
 
 
-def test_buy_and_hold_page_renders_contributions():
+@pytest.mark.parametrize("mode", ["Buy-and-hold", "Daily rebalanced"])
+def test_portfolio_builder_page_renders_contributions(mode):
     p = prices(np.linspace(100, 130, 300))
     data = pd.DataFrame({field: p for field in ("Open", "High", "Low", "Close", "Volume")})
     with patch("src.market_data.get_price_history_cached", side_effect=lambda *a, **k: data.copy()):
-        app = AppTest.from_file(Path(__file__).resolve().parents[1] / "app.py").run()
+        app = AppTest.from_file(
+            Path(__file__).resolve().parents[1] / "pages/portfolio_builder.py"
+        ).run()
+        app.radio[0].set_value(mode)
         next(b for b in app.button if b.label == "Analyse portfolio").click().run()
     assert not app.exception
     assert not app.error
     assert any(m.label == "Cumulative return" for m in app.metric)
+
+
+def test_portfolio_builder_rejects_invalid_weights_before_fetching():
+    page = Path(__file__).resolve().parents[1] / "pages/portfolio_builder.py"
+    with patch("src.market_data.get_price_history_cached") as fetch:
+        app = AppTest.from_file(page).run()
+        app.text_input[0].set_value("AAPL:60, MSFT:30")
+        next(b for b in app.button if b.label == "Analyse portfolio").click().run()
+    assert not app.exception
+    assert any("sum to 100%" in error.value for error in app.error)
+    fetch.assert_not_called()

@@ -31,7 +31,8 @@ import numpy as np
 import pandas as pd
 
 from src.calculations import (
-    annualized_covariance, cagr, max_drawdown, return_volatility, rolling_return_volatility,
+    annualized_covariance, annual_volatility, cagr, max_drawdown, return_volatility,
+    rolling_return_volatility,
 )
 from src.portfolio import METHOD_BUY_AND_HOLD, align_price_data, portfolio_analysis, validate_portfolio
 
@@ -55,9 +56,11 @@ def _to_price_series(value) -> pd.Series:
     if isinstance(value, pd.DataFrame):
         if "Close" in value.columns:
             out = value["Close"]
-            # On MultiIndex columns, value["Close"] can still be a DataFrame;
-            # squeeze to the single ticker column.
-            return out.iloc[:, 0] if isinstance(out, pd.DataFrame) else out
+            if isinstance(out, pd.DataFrame):
+                if out.shape[1] != 1:
+                    raise ValueError("Expected one Close series per ticker.")
+                return out.iloc[:, 0]
+            return out
         if value.shape[1] == 1:
             # A page already flattened to a single column (e.g. after
             # benchmark["Close"]); accept it rather than double-extracting.
@@ -152,6 +155,9 @@ def risk_dashboard(
         "beta": beta,
         "cumulative_return": float(value_path.iloc[-1] - 1),
         "value_path": value_path,
+        "benchmark_prices": aligned[BENCHMARK_KEY],
+        "asset_volatility": {ticker: annual_volatility(series)
+                             for ticker, series in aligned_holdings.items()},
         "drawdown_series": drawdown_series(value_path),
         "rolling_volatility": rolling_vol,
         "correlation": portfolio["correlation"],

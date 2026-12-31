@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.calculations import annualized_covariance, cagr, defined_sharpe, max_drawdown, return_volatility
+from src.calculations import annualized_covariance, cagr, defined_sharpe, return_volatility
 import numpy as np
 from src.market_data import validate_ticker
 
@@ -147,6 +147,7 @@ def portfolio_analysis(
     method: str = METHOD_BUY_AND_HOLD,
     risk_free_rate: float = 0.04,
     min_history_days: int = MIN_ANALYSIS_DAYS,
+    transaction_cost_bps: float = 0.0,
 ) -> dict:
     """Compute portfolio metrics for one method.
 
@@ -156,6 +157,11 @@ def portfolio_analysis(
     weights : {ticker: fraction 0..1}, must sum to 1.0
     method : 'buy_and_hold' (default) or 'daily_rebalanced'
     risk_free_rate : used for the Sharpe ratio
+    transaction_cost_bps : proportional fee per unit of bought or sold notional.
+        Purchases are funded from initial capital. Rebalanced portfolios trade
+        at every common close, including the final close. Fees reduce wealth
+        before new target holdings are established. The initial fee is paid
+        at time zero and is excluded from interval volatility.
 
     Returns
     -------
@@ -166,6 +172,9 @@ def portfolio_analysis(
     """
     if method not in METHODS:
         raise ValueError(f"Unknown method '{method}'. Use one of {METHODS}.")
+    if not np.isfinite(transaction_cost_bps) or not 0 <= transaction_cost_bps < 10000:
+        raise ValueError("Transaction cost must be finite and satisfy 0 <= bps < 10,000.")
+    fee_rate = transaction_cost_bps / 10000
 
     # yfinance may return a DataFrame per ticker; reduce each input to a
     # single adjusted-close Series so dict construction stays valid.
@@ -229,18 +238,75 @@ def portfolio_analysis(
         # the pre-compounding attribution (documented in README).
         contributions = {t: returns[t] * w for t, w in weights.items()}
 
+    # Invest the initial dollar after paying the purchase fee. The purchase
+    # notional is 1 / (1 + fee_rate), since the fee is paid from the same dollar.
+    initial_value = 1 / (1 + fee_rate)
+    total_cost = 1 - initial_value
+    if fee_rate:
+        if method == METHOD_BUY_AND_HOLD:
+            port_value = port_value * initial_value
+            contributions = {
+                t: w * (initial_value * aligned[t].iloc[-1] / aligned[t].iloc[0] - 1)
+                for t, w in weights.items()
+            }
+        else:
+            # Rebalance at each observed close, including the final close.
+            # Fees reduce wealth before computing the new target holdings.
+            targets = np.array([weights[t] for t in returns.columns], dtype=float)
+            asset_returns = returns.iloc[1:].to_numpy()
+            values = [initial_value]
+            net_contributions = np.full(returns.shape, np.nan)
+            net_contributions[0] = -total_cost * targets
+            for i, r in enumerate(asset_returns, start=1):
+                gross_return = float(targets @ r)
+                growth = 1 + gross_return
+                drifted = targets * (1 + r) / growth
+                # Solve fee = rate * sum(abs(post-fee target - drifted weight)).
+                # The fee is measured against pre-trade wealth.
+                fee = 0.0
+                if np.max(np.abs(targets - drifted)) > 1e-14:
+                    low, high = 0.0, 1.0
+                    for _ in range(50):
+                        fee = (low + high) / 2
+                        required = fee_rate * np.abs((1 - fee) * targets - drifted).sum()
+                        if fee < required:
+                            low = fee
+                        else:
+                            high = fee
+                    fee = (low + high) / 2
+                pretrade_value = values[-1] * growth
+                total_cost += pretrade_value * fee
+                values.append(pretrade_value * (1 - fee))
+                net_contributions[i] = (1 - fee) * targets * r - fee * targets
+            port_value = pd.Series(values, index=returns.index)
+            contributions = {
+                t: pd.Series(net_contributions[:, i], index=returns.index)
+                for i, t in enumerate(returns.columns)
+            }
+
     daily = port_value.pct_change()
     volatility = return_volatility(daily)
     covariance = annualized_covariance(returns)
     scale = np.sqrt(np.diag(covariance))
     correlation = covariance.div(scale, axis=0).div(scale, axis=1)
+    # CAGR and drawdown include the initial purchase fee relative to the
+    # original dollar, even though the first plotted value is post-fee.
+    if fee_rate:
+        years = max((port_value.index[-1] - port_value.index[0]).days, 1) / 365.25
+        annual_return = float(port_value.iloc[-1] ** (1 / years) - 1)
+    else:
+        annual_return = float(cagr(port_value))
+    drawdown = port_value / port_value.cummax().clip(lower=1.0) - 1
     return {
         "method": method,
         "cumulative_return": float(port_value.iloc[-1] - 1),
-        "annual_return": float(cagr(port_value)),
+        "annual_return": annual_return,
         "volatility": volatility,
-        "max_drawdown": float(max_drawdown(port_value)),
-        "sharpe": defined_sharpe(cagr(port_value), risk_free_rate, volatility),
+        "max_drawdown": float(drawdown.min()),
+        "drawdown": drawdown,
+        "sharpe": defined_sharpe(annual_return, risk_free_rate, volatility),
+        "transaction_cost_bps": transaction_cost_bps,
+        "total_transaction_cost": float(total_cost),
         "contributions": contributions,
         "correlation": correlation,
         "value_path": port_value,

@@ -48,8 +48,8 @@ import pandas as pd
 _DEPRECIATION_ROWS = ("Depreciation And Amortization", "Depreciation Amortization Depletion")
 _CASH_ROWS = ("Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments")
 _DEBT_ROWS = ("Total Debt",)
-_PREFERRED_ROWS = ("Preferred Stock Equity", "Preferred Stock", "Preferred Stock Income")
-_MINORITY_ROWS = ("Minority Interest", "Redeemable Preferred Stock")
+_PREFERRED_ROWS = ("Preferred Stock Equity", "Preferred Stock")
+_MINORITY_ROWS = ("Minority Interest",)
 
 
 @dataclass(frozen=True)
@@ -87,6 +87,10 @@ def validate_dcf_inputs(inputs: DCFInputs) -> None:
             raise ValueError(f"{name} must be a finite number.")
     if inputs.revenue_growth <= -1.0:
         raise ValueError("revenue_growth must be greater than -100%.")
+    if inputs.terminal_growth < -1:
+        raise ValueError("terminal_growth must be at least -100%.")
+    if inputs.capex_pct < 0 or inputs.depreciation_pct < 0:
+        raise ValueError("Capex and depreciation percentages must be non-negative.")
     if not 0.0 <= inputs.tax_rate < 1.0:
         raise ValueError("tax_rate must be in [0, 1).")
     if inputs.wacc <= 0:
@@ -120,6 +124,11 @@ def _first_value(frame: pd.DataFrame | None, names: tuple[str, ...]) -> float | 
 def balance_sheet_cash_debt(balance: pd.DataFrame) -> tuple[float | None, float | None]:
     """Read the latest reported cash and debt from a Yahoo balance sheet."""
     return _first_value(balance, _CASH_ROWS), _first_value(balance, _DEBT_ROWS)
+
+
+def balance_sheet_claims(balance: pd.DataFrame) -> tuple[float | None, float | None]:
+    """Read preferred equity and minority interest when reported."""
+    return _first_value(balance, _PREFERRED_ROWS), _first_value(balance, _MINORITY_ROWS)
 
 
 def dcf_valuation(
@@ -212,17 +221,15 @@ def dcf_valuation(
     enterprise_value = float(sum(pv_fcff)) + float(pv_terminal)
 
     notes: list[str] = []
-    if cash is None:
-        notes.append("cash not reported — equity bridge used 0 for cash.")
-    if debt is None:
-        notes.append("total debt not reported — equity bridge used 0 for debt.")
-
-    cash_used = float(cash) if cash is not None else 0.0
-    debt_used = float(debt) if debt is not None else 0.0
-    preferred_used = float(preferred_equity) if preferred_equity is not None else 0.0
-    minority_used = float(minority_interest) if minority_interest is not None else 0.0
-
-    equity_value = enterprise_value + cash_used - debt_used - preferred_used - minority_used
+    if cash is None or debt is None:
+        notes.append("Cash or total debt is unavailable. Equity and per-share values cannot be calculated.")
+    if preferred_equity is None:
+        notes.append("Preferred equity unavailable; no deduction for preferred claims is included.")
+    if minority_interest is None:
+        notes.append("Minority interest unavailable; no deduction for minority claims is included.")
+    equity_value = None if cash is None or debt is None else (
+        enterprise_value + cash - debt - (preferred_equity or 0) - (minority_interest or 0)
+    )
 
     return {
         "revenue": forecasts,
@@ -231,12 +238,12 @@ def dcf_valuation(
         "terminal_value": float(terminal_value),
         "pv_terminal": float(pv_terminal),
         "enterprise_value": float(enterprise_value),
-        "equity_value": float(equity_value),
-        "intrinsic_value_per_share": float(equity_value / shares_outstanding),
-        "cash": cash_used,
-        "debt": debt_used,
-        "preferred_equity": preferred_used,
-        "minority_interest": minority_used,
+        "equity_value": equity_value,
+        "intrinsic_value_per_share": equity_value / shares_outstanding if equity_value is not None else None,
+        "cash": cash,
+        "debt": debt,
+        "preferred_equity": preferred_equity,
+        "minority_interest": minority_interest,
         "notes": notes,
         "assumptions": assumptions,
     }
@@ -250,6 +257,8 @@ def dcf_sensitivity_table(
     growth_grid: list[float],
     cash: float | None = None,
     debt: float | None = None,
+    preferred_equity: float | None = None,
+    minority_interest: float | None = None,
 ) -> pd.DataFrame:
     """Intrinsic value per share across a grid of WACC x terminal growth.
 
@@ -263,12 +272,13 @@ def dcf_sensitivity_table(
     for wacc in wacc_grid:
         row: dict[float, float] = {}
         for g in growth_grid:
-            if wacc <= g:
+            if not math.isfinite(wacc) or not math.isfinite(g) or wacc <= 0 or wacc <= g or g < -1:
                 row[g] = float("nan")
                 continue
             inputs = _with_overrides(assumptions, wacc=wacc, terminal_growth=g)
-            row[g] = dcf_valuation(statements, shares_outstanding, inputs,
-                                     cash=cash, debt=debt)["intrinsic_value_per_share"]
+            value = dcf_valuation(statements, shares_outstanding, inputs, cash=cash, debt=debt,
+                                  preferred_equity=preferred_equity, minority_interest=minority_interest)
+            row[g] = value["intrinsic_value_per_share"] if value["intrinsic_value_per_share"] is not None else float("nan")
         table[wacc] = row
     # pd.DataFrame({wacc: {g: val}}) puts wacc on columns and g on the index;
     # the .T below restores the documented orientation: rows = WACC, columns =
@@ -290,11 +300,11 @@ def interpret_dcf(result: dict, current_price: float | None = None) -> dict:
     reads as an estimate with caveats, not a recommendation.
     """
     upside = None
-    if current_price is not None and current_price > 0:
+    if current_price is not None and current_price > 0 and result["intrinsic_value_per_share"] is not None:
         upside = result["intrinsic_value_per_share"] / current_price - 1.0
 
     risks: list[str] = []
-    if result["equity_value"] < 0:
+    if result["equity_value"] is not None and result["equity_value"] < 0:
         risks.append("Equity value is negative — cash flows do not cover net debt.")
     if all(f <= 0 for f in result["fcff"]):
         risks.append("All forecast FCFF values are non-positive — the valuation is dominated by the terminal assumption.")

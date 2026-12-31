@@ -28,7 +28,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.backtest import align_to_benchmark, backtest_strategy, ma_crossover_signal
+from src.backtest import backtest_strategy, ma_crossover_signal, validate_price_history
 from src.market_data import get_price_history_cached, validate_ticker
 
 st.set_page_config(page_title="Strategy Backtester", layout="wide")
@@ -36,7 +36,9 @@ st.title("Strategy Backtester")
 st.caption(
     "50/200-day moving-average crossover. Hold when the fast MA is above "
     "the slow MA, otherwise cash. Signals are shifted by one day so the "
-    "close of day *t* only affects returns from *t+1* onward."
+    "close of day *t* only affects returns from *t+1* onward. "
+    "Execution assumes trading at the observed close after the signal is known. "
+    "Sharpe uses CAGR minus a fixed 4% risk-free rate, divided by volatility."
 )
 
 # ----------------------------- Controls ------------------------------------
@@ -79,46 +81,53 @@ if data is None or data.empty:
 if isinstance(data.columns, pd.MultiIndex):
     data.columns = data.columns.get_level_values(0)
 
-prices = data["Close"].astype(float)
-
-bench_prices = None
-if compare_benchmark and benchmark_input.strip():
-    try:
-        bench = get_price_history_cached(validate_ticker(benchmark_input), period="5y")
-        if not bench.empty:
-            if isinstance(bench.columns, pd.MultiIndex):
-                bench.columns = bench.columns.get_level_values(0)
-            bench_prices = bench["Close"].astype(float)
-    except ValueError as exc:
-        st.warning(f"Benchmark skipped: {exc}")
-
-# Align stock and benchmark to a common index so both cover the identical
-# testing period. Never fabricate data for missing dates.
-if bench_prices is not None:
-    prices, bench_prices = align_to_benchmark(prices, bench_prices)
-
-if prices.empty:
-    st.warning("No overlapping prices between stock and benchmark.")
-    st.stop()
-
-missing_note = int(prices.isna().sum())
-if missing_note:
-    st.caption(f"{missing_note} missing price point(s) in the aligned series; "
-               "the crossover signal is cash during the warm-up window.")
-
 # --------------------------- Backtest ------------------------------
 if fast_window >= slow_window:
     st.error("Fast MA window must be smaller than the slow MA window.")
     st.stop()
 
-signal = ma_crossover_signal(prices, fast=int(fast_window), slow=int(slow_window))
-result = backtest_strategy(prices, signal, cost=cost_pct / 100.0)
+try:
+    if "Close" not in data.columns:
+        raise ValueError("Closing prices are unavailable.")
+    prices = data["Close"].astype(float)
+    if isinstance(prices, pd.DataFrame):
+        if prices.shape[1] != 1:
+            raise ValueError("Expected one closing-price series.")
+        prices = prices.iloc[:, 0]
+    validate_price_history(prices)
+    if len(prices) <= slow_window:
+        st.warning("Insufficient stock history for the slow MA and a subsequent execution day.")
+        st.stop()
+    signal = ma_crossover_signal(prices, fast=int(fast_window), slow=int(slow_window))
+    result = backtest_strategy(prices, signal, cost=cost_pct / 100.0)
+except ValueError as exc:
+    st.error(f"Stock backtest unavailable: {exc}")
+    st.stop()
 
-if bench_prices is not None and not bench_prices.empty:
-    bench_signal = ma_crossover_signal(bench_prices, fast=int(fast_window), slow=int(slow_window))
-    bench_result = backtest_strategy(bench_prices, bench_signal, cost=cost_pct / 100.0)
-else:
-    bench_result = None
+# Benchmark history never changes the stock's signal or execution calendar.
+bench_prices = None
+bench_result = None
+if compare_benchmark and benchmark_input.strip():
+    try:
+        bench = get_price_history_cached(validate_ticker(benchmark_input), period="5y")
+        if isinstance(bench.columns, pd.MultiIndex):
+            bench.columns = bench.columns.get_level_values(0)
+        if "Close" not in bench.columns:
+            raise ValueError("Closing prices are unavailable.")
+        bench_prices = bench["Close"].astype(float)
+        if isinstance(bench_prices, pd.DataFrame):
+            if bench_prices.shape[1] != 1:
+                raise ValueError("Expected one closing-price series.")
+            bench_prices = bench_prices.iloc[:, 0]
+        validate_price_history(bench_prices)
+        if len(bench_prices) <= slow_window:
+            raise ValueError("Insufficient history for the slow MA and execution.")
+        bench_signal = ma_crossover_signal(bench_prices, fast=int(fast_window), slow=int(slow_window))
+        bench_result = backtest_strategy(bench_prices, bench_signal, cost=cost_pct / 100.0)
+        st.caption("Benchmark runs its own moving-average strategy on its own available dates.")
+    except ValueError as exc:
+        bench_prices = None
+        st.warning(f"Benchmark skipped: {exc}")
 
 # --------------------------- Metrics ----------------------------
 m1, m2, m3, m4 = st.columns(4)
@@ -145,7 +154,7 @@ fig_equity.add_trace(go.Scatter(x=equity.index, y=bh["equity_curve"], name="Buy 
 if bench_result is not None:
     fig_equity.add_trace(go.Scatter(x=bench_result["equity_curve"].index,
                                      y=bench_result["equity_curve"],
-                                     name=f"Benchmark ({benchmark_input})", line=dict(dash="dash")))
+                                     name=f"{benchmark_input} MA strategy", line=dict(dash="dash")))
 fig_equity.update_layout(margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h"))
 st.plotly_chart(fig_equity, use_container_width=True)
 
@@ -167,11 +176,12 @@ with col_charts[1]:
     if len(buy_days):
         fig_price.add_trace(go.Scatter(x=buy_days, y=prices.loc[buy_days], mode="markers",
                                         marker=dict(symbol="triangle-up", size=12, color="green"),
-                                        name="Buy"))
+                                        name="Signal to enter"))
     if len(sell_days):
         fig_price.add_trace(go.Scatter(x=sell_days, y=prices.loc[sell_days], mode="markers",
                                          marker=dict(symbol="triangle-down", size=12, color="red"),
-                                         name="Sell"))
+                                         name="Signal to exit"))
+    st.caption("Markers show signal changes at the close. Positions change on the next return interval.")
     fig_price.update_layout(margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h"))
     st.plotly_chart(fig_price, use_container_width=True)
 

@@ -25,6 +25,14 @@ def always_in(_prices: pd.Series) -> pd.Series:
     return pd.Series(1.0, index=_prices.index)
 
 
+def validate_price_history(prices: pd.Series) -> None:
+    """Reject missing, invalid or unordered observations before generating signals."""
+    if prices.empty or not prices.index.is_unique or not prices.index.is_monotonic_increasing:
+        raise ValueError("Prices must have nonempty, unique, sorted dates.")
+    if not np.isfinite(prices.to_numpy(dtype=float)).all() or (prices <= 0).any():
+        raise ValueError("Prices must be finite and positive. Check for missing price points.")
+
+
 def _strategy_returns(prices: pd.Series, signal: pd.Series, cost: float):
     """Apply yesterday's target at the start of each observed return interval.
 
@@ -33,12 +41,9 @@ def _strategy_returns(prices: pd.Series, signal: pd.Series, cost: float):
     Fees are a fraction of traded notional, paid before the interval return.
     No forced liquidation occurs at the end of the sample.
     """
-    if prices.empty or not prices.index.is_unique or not prices.index.is_monotonic_increasing:
-        raise ValueError("Prices must have nonempty, unique, sorted dates.")
+    validate_price_history(prices)
     if not isinstance(signal, pd.Series) or not signal.index.equals(prices.index):
         raise ValueError("Signal dates must match price dates.")
-    if not np.isfinite(prices.to_numpy(dtype=float)).all() or (prices <= 0).any():
-        raise ValueError("Prices must be finite and positive.")
     if not signal.between(0, 1).all() or signal.isna().any():
         raise ValueError("Signal positions must be between 0 and 1.")
     if not np.isfinite(cost) or not 0 <= cost < 1:
@@ -108,8 +113,7 @@ def ma_crossover_signal(prices: pd.Series, fast: int = 50, slow: int = 200) -> p
     """
     if fast <= 0 or slow <= 0 or fast >= slow:
         raise ValueError(f"Require 0 < fast < slow windows (got fast={fast}, slow={slow}).")
-    if prices.empty:
-        raise ValueError("Price series is empty.")
+    validate_price_history(prices)
     fast_ma = prices.rolling(fast).mean()
     slow_ma = prices.rolling(slow).mean()
     return (fast_ma > slow_ma).astype(float)
